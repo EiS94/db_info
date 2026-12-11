@@ -10,6 +10,7 @@ from custom_components.db_info.const import (
     CONF_DESTINATION,
     CONF_MAX_TRANSFERS,
     CONF_START,
+    CONF_TIME_OFFSET,
     CONF_TRANSPORT_TYPES,
     CONF_UPDATE_INTERVAL,
     CONNECTION_ALL,
@@ -515,3 +516,57 @@ async def test_options_flow_max_transfers(hass, current, submitted, expected):
 
     assert result["type"] == data_entry_flow.FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_MAX_TRANSFERS] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("submitted, expected", [({}, 0), ({CONF_TIME_OFFSET: 15}, 15)])
+@pytest.mark.parametrize("connection_type", [CONNECTION_ALL, CONNECTION_CUSTOM])
+async def test_user_flow_stores_time_offset(hass, connection_type, submitted, expected):
+    """The offset is stored on both paths and defaults to 0 (off)."""
+    await _setup_zones(hass)
+
+    p1, p2 = _mock_get_trip_info(SOME_JOURNEYS)
+    with p1, p2:
+        result = await _start_user_flow(hass)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_START: "zone.home",
+                CONF_DESTINATION: "zone.work",
+                CONF_CONNECTION_TYPE: connection_type,
+                **submitted,
+            },
+        )
+        if connection_type == CONNECTION_CUSTOM:
+            result = await hass.config_entries.flow.async_configure(
+                result["flow_id"], {CONF_TRANSPORT_TYPES: ["BUS"]}
+            )
+
+    assert result["type"] == data_entry_flow.FlowResultType.CREATE_ENTRY
+    assert result["options"][CONF_TIME_OFFSET] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("submitted, expected", [({}, 15), ({CONF_TIME_OFFSET: 0}, 0)])
+async def test_options_flow_time_offset(hass, submitted, expected):
+    """The stored offset is the form's default and can be turned off again."""
+    await _setup_zones(hass)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Home -> Work",
+        data={
+            CONF_START: "zone.home",
+            CONF_DESTINATION: "zone.work",
+            CONF_CONNECTION_TYPE: CONNECTION_ALL,
+        },
+        options={CONF_TIME_OFFSET: 15},
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_CONNECTION_TYPE: CONNECTION_ALL, CONF_UPDATE_INTERVAL: 10, **submitted},
+    )
+
+    assert result["data"][CONF_TIME_OFFSET] == expected

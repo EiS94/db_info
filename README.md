@@ -52,6 +52,7 @@ Each origin → destination combination can be added once. The following options
 | Verkehrsmittel | All, regional transport only, long-distance only, or a custom selection (S-Bahn, U-Bahn, Tram, Bus, Schiff, AST/Rufbus, ICE, IC/EC, Nahverkehr, Sonstige) |
 | Update-Intervall | Minutes between two updates (1–60, default 10) |
 | Max. Anzahl Umstiege | Unlimited, or 0–9 transfers (0 = direct connections only) |
+| Zeit-Offset | 0–60 minutes, default 0 (off). Keeps delayed trains, and trains you could no longer reach on foot from the origin, in the list until they have actually departed. For this a second search starts that many minutes in the past, so each update sends more requests. Choose roughly the walk to the station plus the usual delay: with a much larger value on a busy line, the second search may only return trains that have already left. Has no effect while a custom *Reisezeit* is used |
 
 #### Entities per entry
 

@@ -313,3 +313,115 @@ async def test_requests_use_german_local_time_for_custom_time():
 
     assert captured["efa"]["itdTime"] == "10:00"
     assert captured["efa"]["itdDateDayMonthYear"] == "28.07.2026"
+
+
+# --- time offset -----------------------------------------------------------
+
+_OFFSET_NOW = datetime(2026, 7, 28, 12, 0, 30, tzinfo=ZoneInfo("Europe/Berlin"))
+
+
+class _FrozenDatetime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return _OFFSET_NOW
+
+
+def _offset_journey(name, minutes, delay=None):
+    """Journey departing `minutes` after 12:00, `delay` minutes late."""
+    planned = _OFFSET_NOW.replace(second=0) + timedelta(minutes=minutes)
+    real = planned + timedelta(minutes=delay) if delay is not None else None
+    return Journey([
+        Train(name, None, [
+            _stop("A", dep=planned, dep_real=real),
+            _stop("B", arr=planned + timedelta(minutes=30)),
+        ], [])
+    ])
+
+
+async def _run_with_offset(answer, **kwargs):
+    """Run get_trip_info at _OFFSET_NOW.
+
+    answer maps minutes before now to the DB Navigator result. Returns the
+    result and the list of those minutes that were actually queried.
+    """
+    asked = []
+
+    async def fake_dbnav(session, start, dest, time, *args):
+        minutes = round((_OFFSET_NOW - time).total_seconds() / 60)
+        asked.append(minutes)
+        return answer.get(minutes)
+
+    with patch.object(bahn_api, "datetime", _FrozenDatetime), \
+            patch.object(bahn_api, "_fetch_from_dbnav_api", fake_dbnav), \
+            patch.object(bahn_api, "_fetch_from_api", AsyncMock(return_value=None)), \
+            patch.object(bahn_api, "_fetch_from_motis", AsyncMock(return_value=None)):
+        result = await bahn_api.get_trip_info(
+            (49.79, 9.95), (49.80, 9.96),
+            http_session=MagicMock(), dbnav_session=MagicMock(), **kwargs,
+        )
+    return [j["Name"] for j in result["journeys"].values()], asked
+
+
+def _dbnav(*journeys):
+    return {"name": "db", "journeys": list(journeys)}
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"time_offset": 0}, {"time_offset": None}])
+async def test_without_offset_result_is_passed_through_unchanged(kwargs):
+    """One single query from now; neither filtered nor re-sorted."""
+    names, asked = await _run_with_offset(
+        {0: _dbnav(_offset_journey("late", 20), _offset_journey("gone", -5))}, **kwargs
+    )
+    assert names == ["late", "gone"]
+    assert asked == [0]
+
+
+async def test_offset_keeps_delayed_trains_until_they_departed():
+    names, asked = await _run_with_offset(
+        {
+            0: _dbnav(_offset_journey("next", 15), _offset_journey("later", 40)),
+            15: _dbnav(
+                _offset_journey("gone", -12),
+                _offset_journey("gone late", -10, 5),
+                _offset_journey("delayed", -5, 10),
+                _offset_journey("this minute", -2, 2),
+                _offset_journey("next", 15),
+            ),
+        },
+        time_offset=15.0,  # the frontend's number selector returns floats
+    )
+    assert names == ["this minute", "delayed", "next", "later"]
+    assert sorted(asked) == [0, 15]
+
+
+async def test_offset_is_ignored_for_custom_time():
+    _, asked = await _run_with_offset(
+        {0: _dbnav(_offset_journey("a", 5))},
+        time_offset=15, custom_datetime=_FrozenDatetime(
+            2026, 7, 28, 12, 0, 30, tzinfo=ZoneInfo("Europe/Berlin")
+        ),
+    )
+    assert asked == [0]
+
+
+@pytest.mark.parametrize("working", [0, 15])
+async def test_offset_survives_failure_of_one_search(working):
+    names, _ = await _run_with_offset(
+        {working: _dbnav(_offset_journey("a", 5))}, time_offset=15
+    )
+    assert names == ["a"]
+
+
+async def test_offset_outage_of_both_searches_raises():
+    with pytest.raises(bahn_api.TripSourcesUnavailable):
+        await _run_with_offset({}, time_offset=15)
+
+
+def test_offset_merge_recognises_same_train_across_sources():
+    """Sources name trains differently; within one source, two trains with
+    the same times are different connections."""
+    now = _OFFSET_NOW
+    merge = bahn_api._merge_offset_results
+    current = [(_offset_journey("RE1 (26817)", 5), "db")]
+    assert len(merge(current, [(_offset_journey("RE1", 5), "efa")], now)) == 1
+    assert len(merge(current, [(_offset_journey("S 6", 5), "db")], now)) == 2

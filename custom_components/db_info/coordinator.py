@@ -19,12 +19,14 @@ from .const import (
     CONF_DESTINATION,
     CONF_MAX_TRANSFERS,
     CONF_START,
+    CONF_TIME_OFFSET,
     CONF_TRANSPORT_TYPES,
     CONF_UPDATE_INTERVAL,
     CONNECTION_ALL,
     CONNECTION_CUSTOM,
     DATETIME_ENTITY_SUFFIX,
     DEFAULT_MAX_TRANSFERS,
+    DEFAULT_TIME_OFFSET,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
     USE_ARRIVAL_TIME_SUFFIX,
@@ -166,6 +168,7 @@ class DBInfoUpdateCoordinator(DataUpdateCoordinator):
                 CONF_MAX_TRANSFERS,
                 entry.data.get(CONF_MAX_TRANSFERS, DEFAULT_MAX_TRANSFERS),
             )
+            time_offset = entry.options.get(CONF_TIME_OFFSET, DEFAULT_TIME_OFFSET)
 
             return await get_trip_info(
                 start_coords,
@@ -176,6 +179,7 @@ class DBInfoUpdateCoordinator(DataUpdateCoordinator):
                 max_transfers=max_transfers,
                 is_arrival=is_arrival,
                 motis_state=self._motis_state,
+                time_offset=time_offset,
                 http_session=async_get_clientsession(self.hass),
                 dbnav_session=async_get_dbnav_session(self.hass),
             )

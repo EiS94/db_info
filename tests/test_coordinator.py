@@ -15,6 +15,7 @@ from custom_components.db_info.const import (
     CONF_CONNECTION_TYPE,
     CONF_DESTINATION,
     CONF_START,
+    CONF_TIME_OFFSET,
     CONNECTION_ALL,
     DOMAIN,
 )
@@ -237,3 +238,21 @@ async def test_time_settings_seeded_from_restored_states(hass):
         datetime(2026, 7, 28, 10, 0, tzinfo=timezone.utc),
         True,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("options, expected", [({}, 0), ({CONF_TIME_OFFSET: 15}, 15)])
+async def test_time_offset_is_passed_on(hass, options, expected):
+    """Entries from before the option existed must behave as without it."""
+    await _setup_zones(hass)
+    entry = _make_entry(hass)
+    hass.config_entries.async_update_entry(entry, options=options)
+    coordinator = DBInfoUpdateCoordinator(hass, entry)
+
+    mock_get_trip_info = AsyncMock(return_value=SOME_JOURNEYS)
+    with patch(
+        "custom_components.db_info.coordinator.get_trip_info", new=mock_get_trip_info
+    ):
+        await coordinator._async_update_data()
+
+    assert mock_get_trip_info.await_args.kwargs["time_offset"] == expected

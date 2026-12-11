@@ -789,88 +789,58 @@ async def _fetch_from_dbnav_api(
     return {"name": name, "url": url, "journeys": journeys}
 
 
-def _finalize_result(result, max_transfers, time):
-    """Turn one source's raw result into the sensor JSON, applying the
-    max_transfers filter and logging the outcome. Shared by the primary
-    (DB Navigator) fast path and the multi-source fallback path so both
-    produce identical output shapes."""
-    journeys = result["journeys"]
+def _with_source(result):
+    """Pair each journey of a source's result with the source's name."""
+    if result is None:
+        return []
+    return [(journey, result["name"]) for journey in result["journeys"]]
 
+
+def _finalize_journeys(journeys, max_transfers, time):
+    """Turn (journey, source name) pairs into the sensor JSON, applying the
+    max_transfers filter and logging the outcome."""
     if max_transfers is not None:
         journeys = [
-            journey for journey in journeys
+            (journey, source) for journey, source in journeys
             if journey.get_number_of_train_changes() <= max_transfers
         ]
 
     json_output = {"journeys": {}}
-    for i, journey in enumerate(journeys):
+    for i, (journey, source) in enumerate(journeys):
         journey_json = journey.to_json()
-        journey_json["Source"] = result["name"]
+        journey_json["Source"] = source
         json_output["journeys"][i] = journey_json
 
     _LOGGER.debug(
         "Successfully fetched %d journeys (source: %s), timestamp: %f",
         len(journeys),
-        result["name"],
+        ", ".join(sorted({source for _, source in journeys})) or "none",
         time.timestamp(),
     )
 
     return json_output
 
 
-async def get_trip_info(
+async def _query_sources(
         start_coordinates,
         destination_coordinates,
-        connection_type="all",
-        custom_datetime=None,
-        transport_types=None,
-        max_transfers=None,
-        is_arrival=False,
-        motis_state=None,
+        time,
         *,
+        connection_type,
+        transport_types,
+        max_transfers,
+        is_arrival,
+        custom_time_key,
+        motis_state,
         http_session,
         dbnav_session,
 ):
-    """Fetch the next journeys, DB Navigator first, then EFA + MOTIS.
+    """Query DB Navigator, then EFA + MOTIS, for connections at one time.
 
-    http_session is an aiohttp ClientSession (HA's shared one) used for the
-    EFA/transitous.org fallback, dbnav_session a curl_cffi AsyncSession for
-    DB Navigator. Both are owned by the caller and reused across polls, so
-    that not every update costs a DNS lookup and a TLS handshake.
+    Returns the chosen source's {"name", "journeys"}, or None if the
+    reachable sources know no connection. Raises TripSourcesUnavailable if
+    no source could be queried at all.
     """
-    if max_transfers is not None:
-        # Normalize to int: config entries created/edited before the
-        # max-transfers dropdown existed may still have a leftover float
-        # value (e.g. 5.0) stored from the old free-form NumberSelector,
-        # which would otherwise get sent to the APIs as "5.0"/"2.0" and
-        # potentially rejected or misinterpreted.
-        max_transfers = int(max_transfers)
-
-    # Resolve the request time - always in API_TIME_ZONE, never via a bare
-    # astimezone(), which would use the TZ of the HA process (often UTC in
-    # containers) and shift the offset-less EFA requests by 1-2h.
-    time = datetime.now(API_TIME_ZONE)
-    if custom_datetime:
-        try:
-            if isinstance(custom_datetime, str):
-                custom_datetime = datetime.fromisoformat(custom_datetime)
-            if isinstance(custom_datetime, datetime):
-                time = ensure_aware(custom_datetime).astimezone(API_TIME_ZONE)
-                _LOGGER.debug("Using custom %s time: %s",
-                              "arrival" if is_arrival else "departure", time)
-            else:
-                _LOGGER.warning(
-                    "Unexpected custom_datetime type: %s. Using current time.",
-                    type(custom_datetime),
-                )
-        except (ValueError, AttributeError) as err:
-            _LOGGER.warning(
-                "Could not parse custom datetime '%s': %s. Using current time.",
-                custom_datetime,
-                err,
-            )
-    custom_time_key = time.isoformat() if custom_datetime else None
-
     dbnav_result = await _fetch_from_dbnav_api(
         dbnav_session,
         start_coordinates,
@@ -886,7 +856,7 @@ async def get_trip_info(
             "Using primary source '%s' (DB Navigator), skipping EFA/transitous.org",
             dbnav_result["name"],
         )
-        return _finalize_result(dbnav_result, max_transfers, time)
+        return dbnav_result
 
     _LOGGER.debug(
         "Primary source 'app.services-bahn.de' returned nothing usable, "
@@ -973,9 +943,6 @@ async def get_trip_info(
         is_arrival,
         custom_time_key,
     )
-    if motis_state is None:
-        motis_state = {}
-
     tasks = [_fetch_from_api(http_session, api, params) for api in applicable_efa_apis]
     tasks.append(
         _fetch_from_motis(http_session, motis_params, motis_cache_key, motis_state)
@@ -994,7 +961,7 @@ async def get_trip_info(
                 "APIs (EFA + transitous.org) could be queried"
             )
         _LOGGER.debug("The reachable sources know no connection for this query")
-        return {"journeys": {}}
+        return None
 
     best = min(valid_results, key=_score_result)
     best_score = _score_result(best)
@@ -1011,4 +978,146 @@ async def get_trip_info(
         next_connection_duration,
     )
 
-    return _finalize_result(best, max_transfers, time)
+    return best
+
+
+def _effective_departure(journey):
+    """Real-time departure where there is one, the schedule otherwise."""
+    return journey.get_departure_time_real() or journey.get_departure_time()
+
+
+def _merge_offset_results(current, earlier, now):
+    """Combine the search from "now" with the one starting in the past.
+
+    Both are lists of (journey, source name). Journeys that have already
+    departed are dropped, duplicates are taken from the current search, and
+    the rest is sorted by actual departure.
+    """
+    # Departure times have no seconds: a train leaving at 12:05 is still
+    # shown at 12:05:30.
+    now = now.replace(second=0, microsecond=0)
+
+    merged = []
+    for journey, source in current + earlier:
+        departure = _effective_departure(journey)
+        if departure is None or departure < now:
+            continue
+        times = (journey.get_departure_time(), journey.get_arrival_time())
+        # The sources name the same train differently ("RE1 (26817)",
+        # "RE1"), so across sources the scheduled times have to do.
+        if any(
+            times == (other.get_departure_time(), other.get_arrival_time())
+            and (source != other_source or journey.name == other.name)
+            for other, other_source in merged
+        ):
+            continue
+        merged.append((journey, source))
+
+    return sorted(merged, key=lambda item: _effective_departure(item[0]))
+
+
+async def get_trip_info(
+        start_coordinates,
+        destination_coordinates,
+        connection_type="all",
+        custom_datetime=None,
+        transport_types=None,
+        max_transfers=None,
+        is_arrival=False,
+        motis_state=None,
+        time_offset=0,
+        *,
+        http_session,
+        dbnav_session,
+):
+    """Fetch the next journeys, DB Navigator first, then EFA + MOTIS.
+
+    http_session is an aiohttp ClientSession (HA's shared one) used for the
+    EFA/transitous.org fallback, dbnav_session a curl_cffi AsyncSession for
+    DB Navigator. Both are owned by the caller and reused across polls, so
+    that not every update costs a DNS lookup and a TLS handshake.
+
+    time_offset (minutes) adds a second search that starts in the past, so
+    that delayed trains stay listed until they have actually departed. It is
+    ignored for a custom time; 0 keeps the single search from "now".
+    """
+    if max_transfers is not None:
+        # Normalize to int: config entries created/edited before the
+        # max-transfers dropdown existed may still have a leftover float
+        # value (e.g. 5.0) stored from the old free-form NumberSelector,
+        # which would otherwise get sent to the APIs as "5.0"/"2.0" and
+        # potentially rejected or misinterpreted.
+        max_transfers = int(max_transfers)
+
+    # Resolve the request time - always in API_TIME_ZONE, never via a bare
+    # astimezone(), which would use the TZ of the HA process (often UTC in
+    # containers) and shift the offset-less EFA requests by 1-2h.
+    time = datetime.now(API_TIME_ZONE)
+    if custom_datetime:
+        try:
+            if isinstance(custom_datetime, str):
+                custom_datetime = datetime.fromisoformat(custom_datetime)
+            if isinstance(custom_datetime, datetime):
+                time = ensure_aware(custom_datetime).astimezone(API_TIME_ZONE)
+                _LOGGER.debug("Using custom %s time: %s",
+                              "arrival" if is_arrival else "departure", time)
+            else:
+                _LOGGER.warning(
+                    "Unexpected custom_datetime type: %s. Using current time.",
+                    type(custom_datetime),
+                )
+        except (ValueError, AttributeError) as err:
+            _LOGGER.warning(
+                "Could not parse custom datetime '%s': %s. Using current time.",
+                custom_datetime,
+                err,
+            )
+    custom_time_key = time.isoformat() if custom_datetime else None
+
+    if motis_state is None:
+        motis_state = {}
+
+    def query(query_time, query_motis_state):
+        return _query_sources(
+            start_coordinates,
+            destination_coordinates,
+            query_time,
+            connection_type=connection_type,
+            transport_types=transport_types,
+            max_transfers=max_transfers,
+            is_arrival=is_arrival,
+            custom_time_key=custom_time_key,
+            motis_state=query_motis_state,
+            http_session=http_session,
+            dbnav_session=dbnav_session,
+        )
+
+    offset = timedelta(minutes=int(time_offset or 0))
+    if custom_datetime or not offset:
+        return _finalize_journeys(
+            _with_source(await query(time, motis_state)), max_transfers, time
+        )
+
+    # The search from "now" is still needed: the earlier one returns only a
+    # handful of connections, most of which may have departed already. Each
+    # search has its own MOTIS state, as they cache different itineraries.
+    results = await asyncio.gather(
+        query(time, motis_state),
+        query(time - offset, motis_state.setdefault("offset", {})),
+        return_exceptions=True,
+    )
+    errors = [result for result in results if isinstance(result, BaseException)]
+    for error in errors:
+        # One search is enough to go on with, unless the failure is a bug.
+        if len(errors) == len(results) or not isinstance(
+            error, TripSourcesUnavailable
+        ):
+            raise error
+    current, earlier = (
+        [] if isinstance(result, BaseException) else _with_source(result)
+        for result in results
+    )
+
+    return _finalize_journeys(
+        _merge_offset_results(current, earlier, time), max_transfers, time
+    )

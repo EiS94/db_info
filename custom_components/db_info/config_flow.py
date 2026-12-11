@@ -21,12 +21,14 @@ from .const import (
     CONF_DESTINATION,
     CONF_MAX_TRANSFERS,
     CONF_START,
+    CONF_TIME_OFFSET,
     CONF_TRANSPORT_TYPES,
     CONF_UPDATE_INTERVAL,
     CONNECTION_ALL,
     CONNECTION_CUSTOM,
     CONNECTION_LONG_DISTANCE,
     CONNECTION_REGIONAL,
+    DEFAULT_TIME_OFFSET,
     DOMAIN,
     TRANSPORT_TYPES_ALL,
 )
@@ -117,6 +119,11 @@ def _build_main_schema(valid_inputs):
                     translation_key="max_transfers",
                 )
             ),
+            vol.Optional(
+                CONF_TIME_OFFSET, default=DEFAULT_TIME_OFFSET
+            ): NumberSelector(
+                NumberSelectorConfig(min=0, max=60, mode=NumberSelectorMode.BOX)
+            ),
         }
     )
 
@@ -138,7 +145,12 @@ def _build_custom_schema(current_types=None):
     )
 
 
-def _build_options_schema(current_connection_type, current_interval, current_max_transfers=None):
+def _build_options_schema(
+    current_connection_type,
+    current_interval,
+    current_max_transfers=None,
+    current_time_offset=DEFAULT_TIME_OFFSET,
+):
     return vol.Schema(
         {
             vol.Required(
@@ -164,6 +176,11 @@ def _build_options_schema(current_connection_type, current_interval, current_max
                     mode="dropdown",
                     translation_key="max_transfers",
                 )
+            ),
+            vol.Optional(
+                CONF_TIME_OFFSET, default=current_time_offset
+            ): NumberSelector(
+                NumberSelectorConfig(min=0, max=60, mode=NumberSelectorMode.BOX)
             ),
         }
     )
@@ -272,6 +289,9 @@ class DBInfoConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     options={
                         CONF_UPDATE_INTERVAL: user_input.get(CONF_UPDATE_INTERVAL, 10),
                         CONF_MAX_TRANSFERS: max_transfers,
+                        CONF_TIME_OFFSET: user_input.get(
+                            CONF_TIME_OFFSET, DEFAULT_TIME_OFFSET
+                        ),
                     },
                 )
 
@@ -313,6 +333,9 @@ class DBInfoConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     options={
                         CONF_UPDATE_INTERVAL: self._data.get(CONF_UPDATE_INTERVAL, 10),
                         CONF_MAX_TRANSFERS: max_transfers,
+                        CONF_TIME_OFFSET: self._data.get(
+                            CONF_TIME_OFFSET, DEFAULT_TIME_OFFSET
+                        ),
                     },
                 )
 
@@ -344,6 +367,9 @@ class DBInfoOptionsFlowHandler(config_entries.OptionsFlow):
             CONF_MAX_TRANSFERS,
             self.config_entry.data.get(CONF_MAX_TRANSFERS, None),
         )
+        current_time_offset = self.config_entry.options.get(
+            CONF_TIME_OFFSET, DEFAULT_TIME_OFFSET
+        )
 
         if user_input is not None:
             self._options = dict(user_input)
@@ -359,7 +385,10 @@ class DBInfoOptionsFlowHandler(config_entries.OptionsFlow):
         return self.async_show_form(
             step_id="init",
             data_schema=_build_options_schema(
-                current_connection_type, current_interval, current_max_transfers
+                current_connection_type,
+                current_interval,
+                current_max_transfers,
+                current_time_offset,
             ),
         )
 

@@ -9,14 +9,16 @@
           "Ziel": "Destination",
           "Verkehrsmittel": "Means of transport",
           "Update Intervall": "Update interval (minutes)",
-          "Max_Umstiege": "Max. number of transfers"
+          "Max_Umstiege": "Max. number of transfers",
+          "Zeit_Offset": "Time offset (minutes)"
         },
         "data_description": {
           "Startpunkt": "Person or zone to search connections from. The entity's current coordinates are used.",
           "Ziel": "Person or zone to search connections to.",
           "Verkehrsmittel": "Which means of transport to include. \"Custom\" opens an additional step to pick individual ones.",
           "Update Intervall": "How often (in minutes) connections are fetched again.",
-          "Max_Umstiege": "Maximum number of transfers per connection. \"Unlimited\" applies no limit."
+          "Max_Umstiege": "Maximum number of transfers per connection. \"Unlimited\" applies no limit.",
+          "Zeit_Offset": "Also shows delayed trains and trains that are too close to reach from the start, until they have actually departed. The search additionally starts this many minutes in the past; the walk to the station plus the usual delay is a good value. 0 turns this off. Has no effect when a custom time is used."
         }
       },
       "custom_types": {
@@ -44,12 +46,14 @@
         "data": {
           "Verkehrsmittel": "Means of transport",
           "Update Intervall": "Update interval (minutes)",
-          "Max_Umstiege": "Max. number of transfers"
+          "Max_Umstiege": "Max. number of transfers",
+          "Zeit_Offset": "Time offset (minutes)"
         },
         "data_description": {
           "Verkehrsmittel": "Which means of transport to include. \"Custom\" opens an additional step to pick individual ones.",
           "Update Intervall": "How often (in minutes) connections are fetched again.",
-          "Max_Umstiege": "Maximum number of transfers per connection. \"Unlimited\" applies no limit."
+          "Max_Umstiege": "Maximum number of transfers per connection. \"Unlimited\" applies no limit.",
+          "Zeit_Offset": "Also shows delayed trains and trains that are too close to reach from the start, until they have actually departed. The search additionally starts this many minutes in the past; the walk to the station plus the usual delay is a good value. 0 turns this off. Has no effect when a custom time is used."
         }
       },
       "custom_types": {
