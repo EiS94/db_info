@@ -10,10 +10,11 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.restore_state import async_get as async_get_restore_state
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .bahn_api import TripSourcesUnavailable, get_trip_info
+from .bahn_api import TripSourcesUnavailable, get_trip_info, refresh_journey
 from .const import (
     CONF_CONNECTION_TYPE,
     CONF_DESTINATION,
@@ -33,6 +34,37 @@ from .const import (
 from .sessions import async_get_dbnav_session
 
 _LOGGER = logging.getLogger(__name__)
+
+_PIN_STORAGE_VERSION = 1
+# A pinned connection is released this long after its arrival
+_PIN_GRACE = timedelta(minutes=5)
+
+
+def pin_store(hass: HomeAssistant, entry_id: str) -> Store:
+    """Storage of an entry's pinned connection."""
+    return Store(hass, _PIN_STORAGE_VERSION, f"{DOMAIN}.pinned.{entry_id}")
+
+
+def _is_same_connection(a: dict, b: dict) -> bool:
+    """Compare by what does not change with realtime data.
+
+    Including the arrival: the same train can be listed twice with
+    different stops to get off.
+    """
+    return all(
+        a.get(key) == b.get(key)
+        for key in ("Name", "Departure", "Departure Time", "Arrival", "Arrival Time")
+    )
+
+
+def _has_ended(journey: dict) -> bool:
+    """Whether a connection has arrived at its destination."""
+    end = (
+        journey.get("Arrival Time Real")
+        or journey.get("Arrival Time")
+        or journey.get("Departure Time")
+    )
+    return end is None or datetime.fromisoformat(end) + _PIN_GRACE < dt_util.utcnow()
 
 
 class DBInfoUpdateCoordinator(DataUpdateCoordinator):
@@ -69,6 +101,50 @@ class DBInfoUpdateCoordinator(DataUpdateCoordinator):
         self.use_arrival_time = False
         self.custom_time: datetime | None = None
         self._restore_time_settings()
+
+        # The connection pinned by the user, in the format of the journeys
+        # in self.data. Kept apart from those, as it stays when the search
+        # no longer returns it (departed) or fails.
+        self.pinned: dict | None = None
+        self._pin_store = pin_store(hass, entry.entry_id)
+
+    async def async_load_pinned(self) -> None:
+        """Load the pinned connection stored before the last restart."""
+        self.pinned = await self._pin_store.async_load()
+
+    async def async_set_pinned(self, journey: dict | None) -> None:
+        """Pin a connection in place of the current one; None unpins."""
+        self.pinned = journey
+        self.async_update_listeners()
+        await self._pin_store.async_save(journey)
+
+    async def _async_refresh_pinned(self, journeys: dict) -> None:
+        """Update the pinned connection, or release it after its arrival.
+
+        If the connection can't be fetched on its own, the
+        search results are used, and failing that its last known data stays.
+        """
+        pinned = self.pinned
+        if pinned is None:
+            return
+
+        updated = await refresh_journey(
+            pinned.get("Source"),
+            pinned.get("Refresh Token"),
+            http_session=async_get_clientsession(self.hass),
+            dbnav_session=async_get_dbnav_session(self.hass),
+        ) or next(
+            (j for j in journeys.values() if _is_same_connection(j, pinned)), pinned
+        )
+
+        if self.pinned is not pinned:
+            # (Un)pinned by the user in the meantime
+            return
+        if _has_ended(updated):
+            _LOGGER.debug("Pinned connection has arrived, releasing it")
+            updated = None
+        if updated != pinned:
+            await self.async_set_pinned(updated)
 
     def _restore_time_settings(self) -> None:
         """Seed the time settings from the entities' last stored states."""
@@ -113,6 +189,16 @@ class DBInfoUpdateCoordinator(DataUpdateCoordinator):
         return self.custom_time, self.use_arrival_time
 
     async def _async_update_data(self):
+        """Update the list of connections and the pinned one."""
+        journeys = {}
+        try:
+            data = await self._async_search()
+            journeys = data["journeys"]
+            return data
+        finally:
+            await self._async_refresh_pinned(journeys)
+
+    async def _async_search(self):
         """Fetch data from the configured trip-planning sources."""
         entry = self.entry
         start_entity = entry.data.get(CONF_START)

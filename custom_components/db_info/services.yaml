@@ -1,2 +1,18 @@
 refresh_all:
   name: Refresh all connections
+
+pin_connection:
+  name: Pin connection
+  description: Keeps the connection a sensor currently shows in the "Angepinnte Verbindung" sensor and updates it there until it has arrived. Replaces a previously pinned connection of the same entry.
+  target:
+    entity:
+      integration: db_info
+      domain: sensor
+
+unpin_connection:
+  name: Unpin connection
+  description: Releases the pinned connection. Any connection sensor of the entry can be the target.
+  target:
+    entity:
+      integration: db_info
+      domain: sensor

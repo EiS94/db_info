@@ -8,7 +8,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, ServiceCall
 
 from .const import DOMAIN
-from .coordinator import DBInfoUpdateCoordinator
+from .coordinator import DBInfoUpdateCoordinator, pin_store
 from .sessions import async_close_dbnav_session
 
 _LOGGER = logging.getLogger(__name__)
@@ -48,6 +48,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up db_info from a config entry."""
     coordinator = DBInfoUpdateCoordinator(hass, entry)
+    await coordinator.async_load_pinned()
 
     await coordinator.async_config_entry_first_refresh()
 
@@ -75,6 +76,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await async_close_dbnav_session(hass)
 
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Clean up after a db_info config entry was deleted."""
+    await pin_store(hass, entry.entry_id).async_remove()
 
 
 async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:

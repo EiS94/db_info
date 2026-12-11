@@ -15,9 +15,12 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class Journey:
-    def __init__(self, trains, cancelled=False):
+    def __init__(self, trains, cancelled=False, refresh_token=None):
         self.trains = trains
         self.cancelled = cancelled
+        # Identifies this connection at its source, to fetch just this one
+        # again (see bahn_api.refresh_journey). None if the source has none.
+        self.refresh_token = refresh_token
         self.problems = {}
         self.detect_problems()
         name = ""
@@ -122,6 +125,8 @@ class Journey:
             "Arrival Time Real": format_time(self.get_arrival_time_real()),
             "Problems": problems,
             "Details": json.dumps(trains, ensure_ascii=False),
+            # Internal, the sensors do not expose it (about 2 KB for DB)
+            "Refresh Token": self.refresh_token,
         }
         return attributes
 
@@ -156,4 +161,4 @@ def parse_trip(json_data):
     cancelled = has_cancelled_flag(json_data) or any(
         is_trip_cancelled_note(note) for note in collect_notes(json_data)
     )
-    return Journey(trains, cancelled)
+    return Journey(trains, cancelled, json_data.get("kontext"))

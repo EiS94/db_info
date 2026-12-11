@@ -1,7 +1,9 @@
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import entity_platform
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DEFAULT_MAX_CONNECTIONS
+from .const import DEFAULT_MAX_CONNECTIONS, PINNED_SUFFIX
 from .entity import build_device_info
 
 
@@ -15,25 +17,25 @@ async def async_setup_entry(hass, entry, async_add_entities):
     # No update_before_add: the coordinator already holds fresh data from
     # async_config_entry_first_refresh, and update_before_add would make
     # every sensor request yet another refresh (= extra API round trips).
-    async_add_entities(sensors)
+    async_add_entities([*sensors, DBPinnedSensor(coordinator, entry)])
+
+    platform = entity_platform.async_get_current_platform()
+    platform.async_register_entity_service("pin_connection", None, "async_pin")
+    platform.async_register_entity_service("unpin_connection", None, "async_unpin")
 
 
-class DBTrainSensor(CoordinatorEntity, Entity):
+class _DBConnectionSensor(CoordinatorEntity, Entity):
+    """Sensor showing the connection returned by _journey()."""
+
     _attr_has_entity_name = True
 
-    def __init__(self, coordinator, entry, index):
+    def __init__(self, coordinator, entry):
         super().__init__(coordinator)
         self.entry = entry
-        self.index = index
-        self._attr_icon = "mdi:train"
-
         self._attr_device_info = build_device_info(entry)
-        self._attr_name = f"Verbindung {index + 1}"
-        self._attr_unique_id = f"db_info_{entry.entry_id}_{index + 1}"
 
     def _journey(self):
-        data = self.coordinator.data or {}
-        return (data.get("journeys") or {}).get(self.index)
+        raise NotImplementedError
 
     @property
     def state(self):
@@ -62,3 +64,55 @@ class DBTrainSensor(CoordinatorEntity, Entity):
             "Details": journey.get("Details"),
             "Source": journey.get("Source"),
         }
+
+    async def async_pin(self):
+        """Pin the connection this sensor shows right now."""
+        journey = self._journey()
+        if not journey:
+            raise ServiceValidationError(
+                f"{self.entity_id} shows no connection that could be pinned"
+            )
+        await self.coordinator.async_set_pinned(journey)
+
+    async def async_unpin(self):
+        """Release the pinned connection of this entry."""
+        await self.coordinator.async_set_pinned(None)
+
+
+class DBTrainSensor(_DBConnectionSensor):
+    """One of the next connections found by the search."""
+
+    def __init__(self, coordinator, entry, index):
+        super().__init__(coordinator, entry)
+        self.index = index
+        self._attr_icon = "mdi:train"
+        self._attr_name = f"Verbindung {index + 1}"
+        self._attr_unique_id = f"db_info_{entry.entry_id}_{index + 1}"
+
+    def _journey(self):
+        data = self.coordinator.data or {}
+        return (data.get("journeys") or {}).get(self.index)
+
+
+class DBPinnedSensor(_DBConnectionSensor):
+    """The pinned connection, kept up to date until it has arrived."""
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator, entry)
+        self._attr_icon = "mdi:pin"
+        self._attr_name = "Angepinnte Verbindung"
+        self._attr_unique_id = f"db_info_{entry.entry_id}{PINNED_SUFFIX}"
+
+    def _journey(self):
+        return self.coordinator.pinned
+
+    @property
+    def available(self):
+        # Independent of the search: the pin is updated on its own, and it
+        # must stay possible to release it (HA skips unavailable entities).
+        return True
+
+    @property
+    def extra_state_attributes(self):
+        # db-info-card recognises this sensor by the "Pinned" attribute
+        return {**super().extra_state_attributes, "Pinned": self._journey() is not None}

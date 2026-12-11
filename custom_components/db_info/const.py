@@ -38,6 +38,7 @@ TRANSPORT_TYPES_ALL = ALL_TRANSPORT_TYPES
 DATETIME_ENTITY_SUFFIX = "_departure_time"
 USE_CUSTOM_TIME_SUFFIX = "_custom_time"
 USE_ARRIVAL_TIME_SUFFIX = "_use_arrival_time"
+PINNED_SUFFIX = "_pinned"
 
 # All trip-planning backends are German and interpret request times without
 # an explicit UTC offset as German local time. Request times are therefore

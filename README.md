@@ -60,6 +60,7 @@ All entities of an entry are grouped under one device named after the route:
 | Entity | Description |
 |---|---|
 | `sensor.…_verbindung_1` … `_5` | The next five connections (see below) |
+| `sensor.…_angepinnte_verbindung` | The [pinned connection](#pinning-a-connection), `unknown` if there is none |
 | `button.…_refresh` | Refreshes this entry immediately |
 | `datetime.…_reisezeit` | A custom departure or arrival time |
 | `switch.…_benutzerdefinierte_zeit_verwenden` | When on, connections are searched for the *Reisezeit* instead of the current time |
@@ -85,6 +86,14 @@ The sensor state is the departure time of the connection (real-time if available
 
 <img src="https://raw.githubusercontent.com/EiS94/db_info/main/images/sensor_example.png" alt="Sensor Example" width="300"/>
 
+
+#### Pinning a connection
+
+Connections leave the list once they can no longer be reached. To keep following one, e.g. a delayed train or the one you are sitting in, pin it: with the button in the expanded details of the [DB Info Card](https://github.com/EiS94/db-info-card), or with the action `db_info.pin_connection`. The sensor `…_angepinnte_verbindung` then shows that connection with the attributes above plus `Pinned`.
+
+- It is updated together with the other connections, also after departure, and released shortly after its actual arrival.
+- Each entry has one pinned connection. It applies to all users and dashboards and survives a restart.
+- Connections served by EFA can't be fetched individually. They are updated as long as they are in the list, after that the last known data stays.
 
 ---
 
@@ -232,16 +241,24 @@ card_mod:
 
 ### 🛠️ Services
 
-DB Info provides one action, registered globally (not per entry):
+DB Info provides these actions:
 
 | Service | Description |
 |---|---|
 | `db_info.refresh_all` | Manually refreshes **all** DB Info entries at once, instead of waiting for their individual update intervals. Useful for e.g. an automation right before you leave the house. |
+| `db_info.pin_connection` | [Pins](#pinning-a-connection) the connection the targeted sensor currently shows, replacing a previously pinned one |
+| `db_info.unpin_connection` | Releases the pinned connection. Any connection sensor of the entry can be the target |
 
-Call it under **Developer Tools → Actions**, search for "Refresh all connections", or from YAML:
+Call them under **Developer Tools → Actions** or from YAML:
 
 ```yaml
 action: db_info.refresh_all
+```
+
+```yaml
+action: db_info.pin_connection
+target:
+  entity_id: sensor.home_hbf_verbindung_1
 ```
 
 ---

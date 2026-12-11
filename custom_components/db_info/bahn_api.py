@@ -57,7 +57,9 @@ def _in_bounds(coordinates, bounds):
 # the worst-case additional wait time, not a sum across all endpoints.
 _EFA_REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=10)
 
+DBNAV_NAME = "app.services-bahn.de"
 DBNAV_API_URL = "https://app.services-bahn.de/mob/angebote/fahrplan"
+DBNAV_REFRESH_URL = "https://app.services-bahn.de/mob/trip/recon"
 _DBNAV_CONTENT_TYPE = "application/x.db.vendo.mob.verbindungssuche.v9+json"
 _DBNAV_REQUEST_TIMEOUT = 10  # seconds
 
@@ -346,6 +348,7 @@ def _parse_efa_response(data):
 
 
 MOTIS_API_URL = "https://api.transitous.org/api/v6/plan"
+MOTIS_NAME = "transitous.org"
 MOTIS_REFRESH_URL = "https://api.transitous.org/api/v6/refresh-itinerary"
 
 MOTIS_USER_AGENT = (
@@ -502,8 +505,8 @@ def _parse_motis_itineraries(itineraries):
                 trains.pop(-1)
 
         if trains:
-            journey = Journey(trains)
             itinerary_id = itinerary.get("id")
+            journey = Journey(trains, refresh_token=itinerary_id)
             start_time = _parse_motis_time(itinerary.get("startTime"))
             parsed.append((journey, itinerary_id, start_time))
 
@@ -564,7 +567,7 @@ def _update_motis_state(motis_state, cache_key, parsed):
 
 
 async def _fetch_from_motis(session, params, cache_key, motis_state):
-    name = "transitous.org"
+    name = MOTIS_NAME
     now = datetime.now().astimezone()
 
     cached_ids = motis_state.get("itinerary_ids")
@@ -689,6 +692,76 @@ def _score_result(result):
     return (0 if has_realtime else 1, duration if duration is not None else timedelta.max)
 
 
+async def _dbnav_post(session, url, body):
+    """POST to the DB Navigator API; returns the JSON, or None on failure."""
+    name = DBNAV_NAME
+    try:
+        response = await session.post(
+            url,
+            headers=_dbnav_headers(),
+            json=body,
+            timeout=_DBNAV_REQUEST_TIMEOUT,
+            impersonate=_DBNAV_IMPERSONATE,
+        )
+        if response.status_code != 200:
+            # DB's own error responses (like the "452 OPS_BLOCKED" seen
+            # in testing - not a standard HTTP status) carry a body
+            # that explains what was wrong. Log it instead of
+            # discarding it via raise_for_status().
+            _LOGGER.warning(
+                "DB API '%s' (%s) returned status %s: %s",
+                name, url, response.status_code, response.text[:1000],
+            )
+            return None
+        return response.json()
+    except curl_cffi.CurlError as err:
+        _LOGGER.warning(
+            "DB API '%s' (%s) not reachable: %s: %s",
+            name, url, type(err).__name__, err or "no further details",
+        )
+        return None
+    except Exception as err:  # pylint: disable=broad-except
+        _LOGGER.warning(
+            "DB API '%s' (%s) returned invalid data: %s: %s",
+            name, url, type(err).__name__, err or "no further details",
+        )
+        return None
+
+
+async def refresh_journey(source, token, *, http_session, dbnav_session):
+    """Fetch one known connection again, also after it has departed.
+
+    source and token are the "Source" and "Refresh Token" of a journey
+    returned by get_trip_info. Returns the journey in the same format, or
+    None if the source can't refresh single connections (EFA) or failed to.
+    """
+    if not token:
+        return None
+
+    if source == DBNAV_NAME:
+        data = await _dbnav_post(dbnav_session, DBNAV_REFRESH_URL, {"reconCtx": token})
+        try:
+            journey = parse_trip(data.get("verbindung", data)) if data else None
+        except Exception as err:  # pylint: disable=broad-except
+            _LOGGER.debug(
+                "Unparsable refreshed journey from '%s': %s: %s",
+                source, type(err).__name__, err,
+            )
+            return None
+    elif source == MOTIS_NAME:
+        data = await _motis_get(
+            http_session, MOTIS_REFRESH_URL, {"itineraryId": token}
+        )
+        parsed = _parse_motis_safely([data]) if data else []
+        journey = parsed[0][0] if parsed else None
+    else:
+        return None
+
+    if journey is None or not journey.trains:
+        return None
+    return {**journey.to_json(), "Source": source, "Refresh Token": token}
+
+
 async def _fetch_from_dbnav_api(
         session,
         start_coordinates,
@@ -699,7 +772,7 @@ async def _fetch_from_dbnav_api(
         max_transfers=None,
         is_arrival=False,
 ):
-    name = "app.services-bahn.de"
+    name = DBNAV_NAME
     url = DBNAV_API_URL
 
     body = {
@@ -735,38 +808,8 @@ async def _fetch_from_dbnav_api(
     if max_transfers is not None:
         body["reiseHin"]["wunsch"]["maxUmstiege"] = max_transfers
 
-    headers = _dbnav_headers()
-
-    try:
-        response = await session.post(
-            url,
-            headers=headers,
-            json=body,
-            timeout=_DBNAV_REQUEST_TIMEOUT,
-            impersonate=_DBNAV_IMPERSONATE,
-        )
-        if response.status_code != 200:
-            # DB's own error responses (like the "452 OPS_BLOCKED" seen
-            # in testing - not a standard HTTP status) carry a body
-            # that explains what was wrong. Log it instead of
-            # discarding it via raise_for_status().
-            _LOGGER.warning(
-                "DB API '%s' (%s) returned status %s: %s",
-                name, url, response.status_code, response.text[:1000],
-            )
-            return None
-        json_data = response.json()
-    except curl_cffi.CurlError as err:
-        _LOGGER.warning(
-            "DB API '%s' (%s) not reachable: %s: %s",
-            name, url, type(err).__name__, err or "no further details",
-        )
-        return None
-    except Exception as err:  # pylint: disable=broad-except
-        _LOGGER.warning(
-            "DB API '%s' (%s) returned invalid data: %s: %s",
-            name, url, type(err).__name__, err or "no further details",
-        )
+    json_data = await _dbnav_post(session, url, body)
+    if json_data is None:
         return None
 
     # The mobile API may wrap each connection in a "verbindung" object
