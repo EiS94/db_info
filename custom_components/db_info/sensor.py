@@ -61,6 +61,14 @@ class _DBConnectionSensor(CoordinatorEntity, Entity):
             "Name": journey.get("Name"),
             "Transfers": journey.get("Transfers"),
             "Problems": journey.get("Problems"),
+            # Walks to the first and from the last stop
+            "Walk Before": journey.get("Walk Before"),
+            "Walk Before Distance": journey.get("Walk Before Distance"),
+            "Walk After": journey.get("Walk After"),
+            "Walk After Distance": journey.get("Walk After Distance"),
+            "Leave At": journey.get("Leave At"),
+            "Arrive At Destination": journey.get("Arrive At Destination"),
+            "Duration Door To Door": journey.get("Duration Door To Door"),
             "Details": journey.get("Details"),
             "Source": journey.get("Source"),
         }

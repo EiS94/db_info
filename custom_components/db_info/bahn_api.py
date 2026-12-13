@@ -6,7 +6,7 @@ import uuid
 import aiohttp
 import curl_cffi
 
-from .Journey import Journey, parse_trip
+from .Journey import Journey, parse_trip, split_walks, walk_from_seconds
 from .Train import Train
 from .Stop import Stop, ensure_aware
 from .const import (
@@ -247,6 +247,7 @@ def _parse_efa_response(data):
 
     for raw_journey in data.get("journeys", []):
         trains = []
+        walks = []
 
         for leg in raw_journey.get("legs", []):
             transportation = leg.get("transportation", {})
@@ -276,6 +277,13 @@ def _parse_efa_response(data):
                     destination.get("name", ""), arr_time, None, None, None, None, []
                 )
                 trains.append(Train("Fußweg", None, [walk_dep, walk_arr], []))
+                # Scheduled times, like the vehicles they are compared with
+                walks.append(walk_from_seconds(
+                    _parse_efa_time(origin.get("departureTimePlanned")) or dep_time,
+                    _parse_efa_time(destination.get("arrivalTimePlanned")) or arr_time,
+                    leg.get("duration"),
+                    leg.get("distance"),
+                ))
                 continue
 
             # Build train name
@@ -333,16 +341,15 @@ def _parse_efa_response(data):
 
             if stops:
                 trains.append(Train(train_name, direction, stops, []))
+                walks.append(None)
 
-        # Strip leading/trailing walk
-        if len(trains) > 1:
-            if trains[0].name == "Fußweg":
-                trains.pop(0)
-            if trains and trains[-1].name == "Fußweg":
-                trains.pop(-1)
+        # Keep the leading/trailing walk apart from the trains
+        trains, walk_before, walk_after = split_walks(trains, walks)
 
         if trains:
-            journeys.append(Journey(trains))
+            journeys.append(Journey(
+                trains, walk_before=walk_before, walk_after=walk_after
+            ))
 
     return journeys
 
@@ -415,6 +422,7 @@ def _parse_motis_itineraries(itineraries):
 
     for itinerary in itineraries:
         trains = []
+        walks = []
 
         for leg in itinerary.get("legs", []):
             mode = leg.get("mode", "WALK")
@@ -435,6 +443,17 @@ def _parse_motis_itineraries(itineraries):
                     destination.get("name", ""), arr_time, None, None, None, None, []
                 )
                 trains.append(Train("Fußweg", None, [walk_dep, walk_arr], []))
+                # Scheduled times, like the vehicles they are compared with
+                walks.append(walk_from_seconds(
+                    _parse_motis_time(
+                        origin.get("scheduledDeparture") or leg.get("scheduledStartTime")
+                    ) or dep_time,
+                    _parse_motis_time(
+                        destination.get("scheduledArrival") or leg.get("scheduledEndTime")
+                    ) or arr_time,
+                    leg.get("duration"),
+                    leg.get("distance"),
+                ))
                 continue
 
             train_name = (
@@ -496,17 +515,19 @@ def _parse_motis_itineraries(itineraries):
 
             if stops:
                 trains.append(Train(train_name, direction, stops, notes))
+                walks.append(None)
 
-        # Strip leading/trailing walk legs, matching the EFA/DB Navigator parsers
-        if len(trains) > 1:
-            if trains[0].name == "Fußweg":
-                trains.pop(0)
-            if trains and trains[-1].name == "Fußweg":
-                trains.pop(-1)
+        # Keep the leading/trailing walk apart, like the other parsers
+        trains, walk_before, walk_after = split_walks(trains, walks)
 
         if trains:
             itinerary_id = itinerary.get("id")
-            journey = Journey(trains, refresh_token=itinerary_id)
+            journey = Journey(
+                trains,
+                refresh_token=itinerary_id,
+                walk_before=walk_before,
+                walk_after=walk_after,
+            )
             start_time = _parse_motis_time(itinerary.get("startTime"))
             parsed.append((journey, itinerary_id, start_time))
 

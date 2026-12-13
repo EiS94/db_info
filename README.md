@@ -83,9 +83,16 @@ The sensor state is the departure time of the connection (real-time if available
 | `Problems` | The most severe problem of the connection: cancellation, stop not served, a transfer that can't be made, or delay (in that order) |
 | `Details` | Per-segment details as a JSON string (train name, stops, times, platforms, `Departure Direction`, `Notes`; missing values are `null`). `Notes` is a list of the realtime messages for that train and the stops where you get on and off, e.g. `Verspätung aus vorheriger Fahrt` |
 | `Source` | Which data source served this connection |
+| `Walk Before`, `Walk After` | Minutes of walking from the start location to the first stop, and from the last stop to the destination. `0` if there is no walk (e.g. the start is a station) |
+| `Walk Before Distance`, `Walk After Distance` | Length of these walks in metres, `null` if the source doesn't say |
+| `Leave At` | When to leave the start location: the departure at the first stop (real-time if available) minus the walk |
+| `Arrive At Destination` | When the destination location is reached: the arrival at the last stop plus the walk |
+| `Duration Door To Door` | Travel time including both walks, e.g. `27min` |
 
 <img src="https://raw.githubusercontent.com/EiS94/db_info/main/images/sensor_example.png" alt="Sensor Example" width="300"/>
 
+
+`Departure Time`, `Arrival Time` and `Duration` always refer to the first and last stop. With a zone or a person as start or destination, use `Leave At` for automations like "when do I have to leave the house?".
 
 #### Delayed connections
 
