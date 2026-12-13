@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 import logging
 
@@ -25,6 +26,7 @@ from .const import (
     CONNECTION_ALL,
     CONNECTION_CUSTOM,
     DATETIME_ENTITY_SUFFIX,
+    DEFAULT_MAX_CONNECTIONS,
     DEFAULT_MAX_TRANSFERS,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
@@ -67,6 +69,18 @@ def _has_ended(journey: dict) -> bool:
     return end is None or datetime.fromisoformat(end) + _PIN_GRACE < dt_util.utcnow()
 
 
+def _departure(journey: dict) -> datetime | None:
+    """Actual departure of a connection, the planned one if not known."""
+    time = journey.get("Departure Time Real") or journey.get("Departure Time")
+    return datetime.fromisoformat(time) if time else None
+
+
+def _departure_planned(journey: dict) -> datetime | None:
+    """Planned departure of a connection."""
+    time = journey.get("Departure Time")
+    return datetime.fromisoformat(time) if time else None
+
+
 class DBInfoUpdateCoordinator(DataUpdateCoordinator):
     """Fetches trip data for a single start -> destination config entry."""
 
@@ -107,6 +121,10 @@ class DBInfoUpdateCoordinator(DataUpdateCoordinator):
         # no longer returns it (departed) or fails.
         self.pinned: dict | None = None
         self._pin_store = pin_store(hass, entry.entry_id)
+
+        # Whether self.data comes from a search for the current time; only
+        # then are its delayed connections kept (see _async_keep_delayed).
+        self._searched_now = False
 
     async def async_load_pinned(self) -> None:
         """Load the pinned connection stored before the last restart."""
@@ -192,11 +210,63 @@ class DBInfoUpdateCoordinator(DataUpdateCoordinator):
         """Update the list of connections and the pinned one."""
         journeys = {}
         try:
+            searched_now = not self.use_custom_time
             data = await self._async_search()
+            if searched_now and self._searched_now and self.data:
+                data = await self._async_keep_delayed(data)
+            self._searched_now = searched_now
             journeys = data["journeys"]
             return data
         finally:
             await self._async_refresh_pinned(journeys)
+
+    async def _async_keep_delayed(self, data: dict) -> dict:
+        """Keep shown connections the search dropped but that haven't left.
+
+        The search starts at the current time and compares it with the
+        planned departure, so a delayed train vanishes before it has
+        actually departed. Such connections are fetched on their own and
+        stay, until their actual departure has passed. Connections that
+        can't be fetched on their own (EFA) are dropped as before.
+        """
+        journeys = list(data["journeys"].values())
+        now = dt_util.utcnow()
+        first = min(
+            (d for d in map(_departure_planned, journeys) if d), default=None
+        )
+        candidates = [
+            journey
+            for index, journey in sorted(self.data["journeys"].items())
+            if index < DEFAULT_MAX_CONNECTIONS
+            and not any(_is_same_connection(journey, j) for j in journeys)
+            and (first is None or (_departure_planned(journey) or now) < first)
+            and (_departure(journey) or now) > now
+        ]
+        if not candidates:
+            return data
+
+        refreshed = await asyncio.gather(
+            *(
+                refresh_journey(
+                    journey.get("Source"),
+                    journey.get("Refresh Token"),
+                    http_session=async_get_clientsession(self.hass),
+                    dbnav_session=async_get_dbnav_session(self.hass),
+                )
+                for journey in candidates
+            )
+        )
+        kept = [
+            journey
+            for journey in refreshed
+            if journey is not None and (_departure(journey) or now) > now
+        ]
+        if not kept:
+            return data
+
+        _LOGGER.debug("Keeping %d delayed connection(s) the search dropped", len(kept))
+        merged = sorted(kept + journeys, key=lambda j: _departure_planned(j) or now)
+        return {**data, "journeys": dict(enumerate(merged))}
 
     async def _async_search(self):
         """Fetch data from the configured trip-planning sources."""

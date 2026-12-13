@@ -87,6 +87,10 @@ The sensor state is the departure time of the connection (real-time if available
 <img src="https://raw.githubusercontent.com/EiS94/db_info/main/images/sensor_example.png" alt="Sensor Example" width="300"/>
 
 
+#### Delayed connections
+
+Deutsche Bahn compares the planned departure with the current time, so a delayed train can drop out of the results before it has actually left. Such a connection stays in the list on its own: it is fetched individually at every update and shown until its actual departure has passed. This applies only to searches from the current time, not with a custom time. Connections served by EFA can't be fetched individually and drop out as before.
+
 #### Pinning a connection
 
 Connections leave the list once they can no longer be reached. To keep following one, e.g. a delayed train or the one you are sitting in, pin it: with the button in the expanded details of the [DB Info Card](https://github.com/EiS94/db-info-card), or with the action `db_info.pin_connection`. The sensor `…_angepinnte_verbindung` then shows that connection with the attributes above plus `Pinned`.
