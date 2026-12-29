@@ -125,12 +125,8 @@ def _get_time(json_data, *keys):
 
 def parse_stop(json_data):
     name = _get_stop_name(json_data)
-    if "gleis" in json_data:
-        platform = json_data["gleis"]
-    elif "ezGleis" in json_data:
-        platform = json_data["ezGleis"]
-    else:
-        platform = None
+    # "ezGleis" is the actual platform, "gleis" stays the planned one
+    platform = json_data.get("ezGleis") or json_data.get("gleis")
     departure_time = _get_time(json_data, "abfahrtsZeitpunkt", "abgangsDatum")
     departure_time_real = _get_time(json_data, "ezAbfahrtsZeitpunkt", "ezAbgangsDatum")
     arrival_time = _get_time(json_data, "ankunftsZeitpunkt", "ankunftsDatum")

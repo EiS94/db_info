@@ -9,7 +9,7 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.db_info import bahn_api
 from custom_components.db_info.Journey import Journey, parse_trip
-from custom_components.db_info.Stop import Stop, format_time, parse_time
+from custom_components.db_info.Stop import Stop, format_time, parse_stop, parse_time
 from custom_components.db_info.Train import Train
 from custom_components.db_info.TrainProblem import TrainProblem
 from custom_components.db_info.const import CONNECTION_CUSTOM
@@ -313,3 +313,45 @@ async def test_requests_use_german_local_time_for_custom_time():
 
     assert captured["efa"]["itdTime"] == "10:00"
     assert captured["efa"]["itdDateDayMonthYear"] == "28.07.2026"
+
+
+@pytest.mark.parametrize(
+    ("platforms", "expected"),
+    [
+        ({"gleis": "23", "ezGleis": "19"}, "19"),
+        ({"gleis": "23"}, "23"),
+        ({"gleis": "23", "ezGleis": None}, "23"),
+        ({"ezGleis": "19"}, "19"),
+        ({}, None),
+    ],
+)
+def test_dbnav_shows_the_actual_platform(platforms, expected):
+    assert parse_stop({"ort": {"name": "A"}, **platforms}).platform == expected
+
+
+@pytest.mark.parametrize(
+    ("properties", "expected"),
+    [
+        ({"platformName": "3 A-C", "plannedPlatformName": "4 A-C"}, "3 A-C"),
+        ({"plannedPlatformName": "4", "platform": "KBF4"}, "4"),
+        ({"platform": "4"}, "4"),
+        ({}, None),
+    ],
+)
+def test_efa_shows_the_actual_platform(properties, expected):
+    stops = [
+        {
+            "name": name,
+            "properties": properties,
+            f"{kind}TimePlanned": f"2026-07-28T{hour}:00:00Z",
+        }
+        for name, kind, hour in (("A", "departure", 10), ("B", "arrival", 11))
+    ]
+    leg = {
+        "origin": stops[0],
+        "destination": stops[1],
+        "transportation": {"name": "IC 2008", "product": {"name": "IC"}},
+        "stopSequence": stops,
+    }
+    journeys = bahn_api._parse_efa_response({"journeys": [{"legs": [leg]}]})
+    assert journeys[0].trains[0].stops[0].platform == expected

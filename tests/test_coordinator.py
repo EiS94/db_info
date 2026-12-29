@@ -1,5 +1,6 @@
 """Unit tests for DBInfoUpdateCoordinator, now that it's its own module."""
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -207,11 +208,7 @@ async def test_time_settings_are_per_entry(hass):
     assert coordinator_b.use_custom_time is False
 
 
-@pytest.mark.asyncio
-async def test_time_settings_seeded_from_restored_states(hass):
-    """The first refresh runs before the switch/datetime entities are
-    added, so the coordinator must already pick up their restored states."""
-    entry = _make_entry(hass)
+def _register_time_entities(hass, entry):
     entity_reg = er.async_get(hass)
     for platform, suffix, object_id in (
         ("switch", "_custom_time", "custom"),
@@ -222,14 +219,22 @@ async def test_time_settings_seeded_from_restored_states(hass):
             platform, DOMAIN, f"{DOMAIN}_{entry.entry_id}{suffix}",
             suggested_object_id=object_id,
         )
-    mock_restore_cache(
-        hass,
-        [
-            State("switch.custom", "on"),
-            State("switch.arrival", "on"),
-            State("datetime.time", "2026-07-28T10:00:00+00:00"),
-        ],
-    )
+
+
+STORED_STATES = [
+    State("switch.custom", "on"),
+    State("switch.arrival", "on"),
+    State("datetime.time", "2026-07-28T10:00:00+00:00"),
+]
+
+
+@pytest.mark.asyncio
+async def test_time_settings_seeded_from_restored_states(hass):
+    """The first refresh runs before the switch/datetime entities are
+    added, so the coordinator must already pick up their restored states."""
+    entry = _make_entry(hass)
+    _register_time_entities(hass, entry)
+    mock_restore_cache(hass, STORED_STATES)
 
     coordinator = DBInfoUpdateCoordinator(hass, entry)
 
@@ -237,3 +242,48 @@ async def test_time_settings_seeded_from_restored_states(hass):
         datetime(2026, 7, 28, 10, 0, tzinfo=timezone.utc),
         True,
     )
+
+
+@pytest.mark.parametrize(
+    "restore_state",
+    [
+        # Home Assistant 2026.11 and later
+        SimpleNamespace(
+            async_get_stored_state={
+                s.entity_id: SimpleNamespace(state=s) for s in STORED_STATES
+            }.get
+        ),
+        # Up to 2026.10
+        SimpleNamespace(
+            last_states={s.entity_id: SimpleNamespace(state=s) for s in STORED_STATES}
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_time_settings_seeded_in_old_and_new_versions(hass, restore_state):
+    entry = _make_entry(hass)
+    _register_time_entities(hass, entry)
+    with patch(
+        "custom_components.db_info.coordinator.async_get_restore_state",
+        return_value=restore_state,
+    ):
+        coordinator = DBInfoUpdateCoordinator(hass, entry)
+
+    assert coordinator._get_custom_time() == (
+        datetime(2026, 7, 28, 10, 0, tzinfo=timezone.utc),
+        True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_unreadable_stored_states_are_logged(hass, caplog):
+    """A changed Home Assistant must neither break the setup nor go unnoticed."""
+    entry = _make_entry(hass)
+    with patch(
+        "custom_components.db_info.coordinator.async_get_restore_state",
+        return_value=SimpleNamespace(),
+    ):
+        coordinator = DBInfoUpdateCoordinator(hass, entry)
+
+    assert coordinator._get_custom_time() == (None, False)
+    assert "Stored time settings can't be read" in caplog.text

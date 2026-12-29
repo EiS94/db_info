@@ -482,7 +482,12 @@ async def test_backend_exception_shows_cannot_connect(hass):
 
 @pytest.mark.parametrize(
     ("current", "submitted", "expected"),
-    [(None, "3", 3), (3, MAX_TRANSFERS_UNLIMITED, None)],
+    [
+        (None, "3", 3),
+        (3, MAX_TRANSFERS_UNLIMITED, None),
+        # The frontend leaves out a cleared field
+        (3, None, None),
+    ],
 )
 @pytest.mark.asyncio
 async def test_options_flow_max_transfers(hass, current, submitted, expected):
@@ -504,13 +509,16 @@ async def test_options_flow_max_transfers(hass, current, submitted, expected):
     entry.add_to_hass(hass)
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
+    field = next(k for k in result["data_schema"].schema if k == CONF_MAX_TRANSFERS)
+    assert field.description["suggested_value"] == (
+        MAX_TRANSFERS_UNLIMITED if current is None else str(current)
+    )
+
+    user_input = {CONF_CONNECTION_TYPE: CONNECTION_ALL, CONF_UPDATE_INTERVAL: 10}
+    if submitted is not None:
+        user_input[CONF_MAX_TRANSFERS] = submitted
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        {
-            CONF_CONNECTION_TYPE: CONNECTION_ALL,
-            CONF_UPDATE_INTERVAL: 10,
-            CONF_MAX_TRANSFERS: submitted,
-        },
+        result["flow_id"], user_input
     )
 
     assert result["type"] == data_entry_flow.FlowResultType.CREATE_ENTRY

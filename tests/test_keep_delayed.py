@@ -1,4 +1,5 @@
 """Tests for keeping delayed connections the search no longer returns."""
+import pytest
 from homeassistant.util import dt as dt_util
 
 from .test_pinned import _journey, setup  # noqa: F401  (fixture)
@@ -98,3 +99,42 @@ async def test_kept_connections_count_towards_the_sensors(setup):
     await _search_returns(setup, *shown[1:])
     assert _names(setup) == ["ICE 1", "RE 2", "RE 3", "RE 4", "RE 5"]
 
+
+def _move(setup, zone, meters):
+    latitude = 49.8 + meters / 111_000
+    setup.hass.states.async_set(zone, "0", {"latitude": latitude, "longitude": 9.9})
+
+
+@pytest.mark.parametrize(
+    ("zone", "stop"), [("zone.home", "Departure"), ("zone.work", "Arrival")]
+)
+async def test_connections_of_the_old_location_are_not_kept(setup, zone, stop):
+    """E.g. a person as start: the earlier connections leave from elsewhere."""
+    await _search_returns(setup, _journey("Bus 1", 5), _journey("Bus 2", 8))
+    setup.refresh.return_value = _journey("Bus 1", 5)
+    _move(setup, zone, 5000)
+    await _search_returns(setup, _journey("RE 2", 20, **{stop: "Elsewhere"}))
+    assert _names(setup)[:2] == ["RE 2", None]
+    setup.refresh.assert_not_awaited()
+
+
+async def test_delayed_connection_from_the_same_stop_is_kept_after_moving(setup):
+    """E.g. a person on the way to the station."""
+    await _search_returns(setup, _delayed("ICE 1", 5, 30), _journey("RE 2", 20))
+    setup.refresh.return_value = _delayed("ICE 1", -2, 30)
+    _move(setup, "zone.home", 5000)
+    await _search_returns(setup, _journey("RE 2", 20))
+    assert _names(setup)[:2] == ["ICE 1", "RE 2"]
+
+
+async def test_moving_in_small_steps_adds_up(setup):
+    old = _delayed("ICE 1", 5, 30)
+    new = _journey("RE 2", 20, Departure="Elsewhere")
+    await _search_returns(setup, old, new)
+    setup.refresh.return_value = old
+    names = []
+    for meters in (200, 400, 600):
+        _move(setup, "zone.home", meters)
+        await _search_returns(setup, new)
+        names.append(_names(setup)[0])
+    assert names == ["ICE 1", "ICE 1", "RE 2"]

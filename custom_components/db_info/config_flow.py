@@ -176,9 +176,14 @@ def _build_options_schema(
             ): NumberSelector(
                 NumberSelectorConfig(min=1, max=60, mode=NumberSelectorMode.BOX)
             ),
+            # The frontend leaves out a cleared field. With the current value as
+            # default it would silently stay, so it is only suggested.
             vol.Optional(
                 CONF_MAX_TRANSFERS,
-                default=_max_transfers_to_option(current_max_transfers),
+                default=MAX_TRANSFERS_UNLIMITED,
+                description={
+                    "suggested_value": _max_transfers_to_option(current_max_transfers)
+                },
             ): SelectSelector(
                 SelectSelectorConfig(
                     options=MAX_TRANSFERS_OPTIONS,
@@ -186,8 +191,7 @@ def _build_options_schema(
                     translation_key="max_transfers",
                 )
             ),
-            # The frontend leaves out a cleared field. With the current value as
-            # default it would silently stay, so it is only suggested.
+            # Only suggested for the same reason
             vol.Optional(
                 CONF_MAX_WALK,
                 default=0,

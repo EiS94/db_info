@@ -321,9 +321,13 @@ def _parse_efa_response(data):
                 dep_planned = _parse_efa_time(raw_stop.get("departureTimePlanned"))
                 dep_estimated = _parse_efa_time(raw_stop.get("departureTimeEstimated"))
 
-                # Platform: prefer realtimeStatus-affected value
-                platform = props.get("platformName") or props.get("platform") or None
-                planned_platform = props.get("plannedPlatformName") or platform
+                # "platformName" is the actual platform
+                platform = (
+                    props.get("platformName")
+                    or props.get("plannedPlatformName")
+                    or props.get("platform")
+                    or None
+                )
 
                 arr_real = arr_estimated
                 dep_real = dep_estimated
@@ -335,7 +339,7 @@ def _parse_efa_response(data):
                         arr_real,
                         dep_planned,
                         dep_real,
-                        planned_platform,
+                        platform,
                         [],
                     )
                 )

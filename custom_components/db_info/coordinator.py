@@ -14,6 +14,7 @@ from homeassistant.helpers.restore_state import async_get as async_get_restore_s
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
+from homeassistant.util.location import distance
 
 from .bahn_api import TripSourcesUnavailable, get_trip_info, refresh_journey
 from .const import (
@@ -42,6 +43,9 @@ _LOGGER = logging.getLogger(__name__)
 _PIN_STORAGE_VERSION = 1
 # A pinned connection is released this long after its arrival
 _PIN_GRACE = timedelta(minutes=5)
+# From this distance in meters on, a start or destination counts as moved;
+# less is just as likely inaccurate GPS
+_MOVED_DISTANCE = 500
 
 
 def pin_store(hass: HomeAssistant, entry_id: str) -> Store:
@@ -127,6 +131,9 @@ class DBInfoUpdateCoordinator(DataUpdateCoordinator):
         # Whether self.data comes from a search for the current time; only
         # then are its delayed connections kept (see _async_keep_delayed).
         self._searched_now = False
+        # Where start and destination were when self.data was searched; for
+        # kept connections, when the oldest of them was found.
+        self._searched_from: tuple | None = None
 
     async def async_load_pinned(self) -> None:
         """Load the pinned connection stored before the last restart."""
@@ -168,11 +175,17 @@ class DBInfoUpdateCoordinator(DataUpdateCoordinator):
 
     def _restore_time_settings(self) -> None:
         """Seed the time settings from the entities' last stored states."""
-        try:
-            last_states = async_get_restore_state(self.hass).last_states
-        except Exception:  # pylint: disable=broad-except
-            # Restore-state storage not loaded (e.g. in some tests); the
-            # entities still push their restored values once added.
+        restore_state = async_get_restore_state(self.hass)
+        # Up to Home Assistant 2026.10 there is only the dict "last_states"
+        get_stored = getattr(restore_state, "async_get_stored_state", None) or getattr(
+            getattr(restore_state, "last_states", None), "get", None
+        )
+        if get_stored is None:
+            # The entities still push their restored values once added
+            _LOGGER.warning(
+                "Stored time settings can't be read in this Home Assistant version;"
+                " the first search uses the current time"
+            )
             return
 
         entity_reg = er.async_get(self.hass)
@@ -181,7 +194,7 @@ class DBInfoUpdateCoordinator(DataUpdateCoordinator):
             entity_id = entity_reg.async_get_entity_id(
                 platform, DOMAIN, f"{DOMAIN}_{self.entry.entry_id}{suffix}"
             )
-            stored = last_states.get(entity_id) if entity_id else None
+            stored = get_stored(entity_id) if entity_id else None
             return stored.state.state if stored else None
 
         self.use_custom_time = last_state("switch", USE_CUSTOM_TIME_SUFFIX) == "on"
@@ -213,16 +226,39 @@ class DBInfoUpdateCoordinator(DataUpdateCoordinator):
         journeys = {}
         try:
             searched_now = not self.use_custom_time
-            data = await self._async_search()
+            position = (
+                self._coordinates(CONF_START),
+                self._coordinates(CONF_DESTINATION),
+            )
+            found = data = await self._async_search()
+            moved = self._moved(position)
             if searched_now and self._searched_now and self.data:
-                data = await self._async_keep_delayed(data)
+                data = await self._async_keep_delayed(found, moved)
+            if data is found or any(moved):
+                self._searched_from = position
             self._searched_now = searched_now
             journeys = data["journeys"]
             return data
         finally:
             await self._async_refresh_pinned(journeys)
 
-    async def _async_keep_delayed(self, data: dict) -> dict:
+    def _coordinates(self, key: str) -> tuple:
+        """Current coordinates of the start or destination."""
+        state = self.hass.states.get(self.entry.data.get(key) or "")
+        attrs = state.attributes if state else {}
+        return attrs.get("latitude"), attrs.get("longitude")
+
+    def _moved(self, position: tuple) -> tuple[bool, bool]:
+        """Whether start and destination moved since self.data was searched."""
+        if self._searched_from is None:
+            return False, False
+        start, destination = (
+            (distance(*old, *new) or 0) > _MOVED_DISTANCE
+            for old, new in zip(self._searched_from, position)
+        )
+        return start, destination
+
+    async def _async_keep_delayed(self, data: dict, moved: tuple[bool, bool]) -> dict:
         """Keep shown connections the search dropped but that haven't left.
 
         The search starts at the current time and compares it with the
@@ -230,8 +266,17 @@ class DBInfoUpdateCoordinator(DataUpdateCoordinator):
         actually departed. Such connections are fetched on their own and
         stay, until their actual departure has passed. Connections that
         can't be fetched on their own (EFA) are dropped as before.
+
+        If the start (or destination) has moved, e.g. a person, only those
+        from (or to) a stop the search still returns are of use.
         """
         journeys = list(data["journeys"].values())
+        # Stops a connection has to use, for each end that has moved
+        required_stops = {
+            key: {j.get(key) for j in journeys}
+            for key, has_moved in zip(("Departure", "Arrival"), moved)
+            if has_moved
+        }
         now = dt_util.utcnow()
         first = min(
             (d for d in map(_departure_planned, journeys) if d), default=None
@@ -243,6 +288,7 @@ class DBInfoUpdateCoordinator(DataUpdateCoordinator):
             and not any(_is_same_connection(journey, j) for j in journeys)
             and (first is None or (_departure_planned(journey) or now) < first)
             and (_departure(journey) or now) > now
+            and all(journey.get(key) in stops for key, stops in required_stops.items())
         ]
         if not candidates:
             return data
