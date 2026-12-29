@@ -14,6 +14,7 @@ from .const import (
     CONNECTION_REGIONAL,
     CONNECTION_LONG_DISTANCE,
     CONNECTION_CUSTOM,
+    DEFAULT_MAX_CONNECTIONS,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -783,6 +784,89 @@ async def refresh_journey(source, token, *, http_session, dbnav_session):
     return {**journey.to_json(), "Source": source, "Refresh Token": token}
 
 
+def _filter_walk(journeys, max_walk):
+    """Drop journeys whose walk to the first stop exceeds max_walk minutes.
+
+    None means no limit. Journeys with an unknown walking time are kept.
+    """
+    if max_walk is None:
+        return journeys
+    return [
+        journey for journey in journeys
+        if journey.walk_before is None
+        or (journey.walk_before.minutes() or 0) <= max_walk
+    ]
+
+
+def _filter_transfers(journeys, max_transfers):
+    """Drop journeys with more than max_transfers transfers (None = no limit)."""
+    if max_transfers is None:
+        return journeys
+    return [
+        journey for journey in journeys
+        if journey.get_number_of_train_changes() <= max_transfers
+    ]
+
+
+def _parse_dbnav_journeys(json_data):
+    # The mobile API may wrap each connection in a "verbindung" object
+    # (db-vendo-client does `jj.verbindung || jj`), so unwrap it if present.
+    # Parsing is done per journey so that one unexpectedly-shaped entry
+    # doesn't discard the others.
+    journeys = []
+    for raw_journey in json_data.get("verbindungen", []):
+        try:
+            journeys.append(parse_trip(raw_journey.get("verbindung", raw_journey)))
+        except Exception as err:  # pylint: disable=broad-except
+            _LOGGER.debug(
+                "Skipping unparsable journey from '%s': %s: %s",
+                DBNAV_NAME, type(err).__name__, err,
+            )
+    return journeys
+
+
+async def _load_more_dbnav_journeys(
+        session, url, body, json_data, journeys, max_transfers, max_walk, is_arrival
+):
+    """Fetch one more page if the walk filter leaves too few journeys.
+
+    The API has no parameter for the walk, so the filter is applied to its
+    answer of about 5 journeys. Only one more page is fetched, to limit the
+    number of requests per update.
+    """
+    def matching(candidates):
+        return _filter_transfers(_filter_walk(candidates, max_walk), max_transfers)
+
+    if (
+        len(_filter_walk(journeys, max_walk)) == len(journeys)
+        or len(matching(journeys)) >= DEFAULT_MAX_CONNECTIONS
+    ):
+        return journeys
+
+    # Later journeys would miss the requested arrival time
+    context = json_data.get("frueherContext" if is_arrival else "spaeterContext")
+    if not context:
+        return journeys
+
+    wunsch = {**body["reiseHin"]["wunsch"], "context": context}
+    more_data = await _dbnav_post(session, url, {**body, "reiseHin": {"wunsch": wunsch}})
+    if more_data is None:
+        return journeys
+
+    known = {j.refresh_token for j in journeys if j.refresh_token}
+    more = [
+        j for j in _parse_dbnav_journeys(more_data) if j.refresh_token not in known
+    ]
+    _LOGGER.debug("Walk filter: fetched %d more journeys", len(more))
+
+    # Keep the journeys closest to the requested time. If none match, the
+    # unfiltered ones are returned: the source did answer, so the fallback
+    # sources must not be queried.
+    if is_arrival:
+        return matching(more + journeys)[-DEFAULT_MAX_CONNECTIONS:] or journeys
+    return matching(journeys + more)[:DEFAULT_MAX_CONNECTIONS] or journeys
+
+
 async def _fetch_from_dbnav_api(
         session,
         start_coordinates,
@@ -792,6 +876,7 @@ async def _fetch_from_dbnav_api(
         transport_types=None,
         max_transfers=None,
         is_arrival=False,
+        max_walk=None,
 ):
     name = DBNAV_NAME
     url = DBNAV_API_URL
@@ -833,19 +918,10 @@ async def _fetch_from_dbnav_api(
     if json_data is None:
         return None
 
-    # The mobile API may wrap each connection in a "verbindung" object
-    # (db-vendo-client does `jj.verbindung || jj`), so unwrap it if present.
-    # Parsing is done per journey so that one unexpectedly-shaped entry
-    # doesn't discard the others.
-    journeys = []
-    for raw_journey in json_data.get("verbindungen", []):
-        try:
-            journeys.append(parse_trip(raw_journey.get("verbindung", raw_journey)))
-        except Exception as err:  # pylint: disable=broad-except
-            _LOGGER.debug(
-                "Skipping unparsable journey from '%s': %s: %s",
-                name, type(err).__name__, err,
-            )
+    journeys = _parse_dbnav_journeys(json_data)
+    journeys = await _load_more_dbnav_journeys(
+        session, url, body, json_data, journeys, max_transfers, max_walk, is_arrival
+    )
 
     if not journeys:
         _LOGGER.debug("DB API '%s' returned no usable journeys", name)
@@ -853,18 +929,14 @@ async def _fetch_from_dbnav_api(
     return {"name": name, "url": url, "journeys": journeys}
 
 
-def _finalize_result(result, max_transfers, time):
+def _finalize_result(result, max_transfers, max_walk, time):
     """Turn one source's raw result into the sensor JSON, applying the
-    max_transfers filter and logging the outcome. Shared by the primary
+    max_transfers and max_walk filters and logging the outcome. Shared by the primary
     (DB Navigator) fast path and the multi-source fallback path so both
     produce identical output shapes."""
-    journeys = result["journeys"]
-
-    if max_transfers is not None:
-        journeys = [
-            journey for journey in journeys
-            if journey.get_number_of_train_changes() <= max_transfers
-        ]
+    journeys = _filter_transfers(
+        _filter_walk(result["journeys"], max_walk), max_transfers
+    )
 
     json_output = {"journeys": {}}
     for i, journey in enumerate(journeys):
@@ -891,6 +963,7 @@ async def get_trip_info(
         max_transfers=None,
         is_arrival=False,
         motis_state=None,
+        max_walk=None,
         *,
         http_session,
         dbnav_session,
@@ -944,13 +1017,14 @@ async def get_trip_info(
         transport_types,
         max_transfers,
         is_arrival,
+        max_walk,
     )
     if dbnav_result and dbnav_result["journeys"]:
         _LOGGER.debug(
             "Using primary source '%s' (DB Navigator), skipping EFA/transitous.org",
             dbnav_result["name"],
         )
-        return _finalize_result(dbnav_result, max_transfers, time)
+        return _finalize_result(dbnav_result, max_transfers, max_walk, time)
 
     _LOGGER.debug(
         "Primary source 'app.services-bahn.de' returned nothing usable, "
@@ -1024,6 +1098,9 @@ async def get_trip_info(
     if max_transfers is not None:
         # MOTIS: 0 = Direktverbindungen only, 1, 2, ... = max. Anzahl Umstiege.
         motis_params["maxTransfers"] = str(max_transfers)
+    if max_walk is not None:
+        # Seconds. 15 min is the default, the server may not allow more.
+        motis_params["maxPreTransitTime"] = str(min(max_walk * 60, 900))
 
     # Identifies "the same query" across polls so that a cached MOTIS
     # itinerary set can be reused/refreshed instead of re-planning; the
@@ -1034,6 +1111,7 @@ async def get_trip_info(
         connection_type,
         tuple(sorted(transport_types)) if transport_types else None,
         max_transfers,
+        max_walk,
         is_arrival,
         custom_time_key,
     )
@@ -1060,6 +1138,17 @@ async def get_trip_info(
         _LOGGER.debug("The reachable sources know no connection for this query")
         return {"journeys": {}}
 
+    # Filter before choosing, so that a source is not chosen for a connection
+    # that is dropped afterwards.
+    valid_results = [
+        {**result, "journeys": journeys}
+        for result in valid_results
+        if (journeys := _filter_walk(result["journeys"], max_walk))
+    ]
+    if not valid_results:
+        _LOGGER.debug("All connections exceed the maximum walk to the first stop")
+        return {"journeys": {}}
+
     best = min(valid_results, key=_score_result)
     best_score = _score_result(best)
     has_realtime = best_score[0] == 0
@@ -1075,4 +1164,4 @@ async def get_trip_info(
         next_connection_duration,
     )
 
-    return _finalize_result(best, max_transfers, time)
+    return _finalize_result(best, max_transfers, max_walk, time)

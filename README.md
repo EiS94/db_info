@@ -52,6 +52,7 @@ Each origin → destination combination can be added once. The following options
 | Verkehrsmittel | All, regional transport only, long-distance only, or a custom selection (S-Bahn, U-Bahn, Tram, Bus, Schiff, AST/Rufbus, ICE, IC/EC, Nahverkehr, Sonstige) |
 | Update-Intervall | Minutes between two updates (1–60, default 10) |
 | Max. Anzahl Umstiege | Unlimited, or 0–9 transfers (0 = direct connections only) |
+| Max. Fußweg zur ersten Haltestelle | Minutes (0–60, default 0 = unlimited). Hides connections with a longer walk from the start to the first stop (`Walk Before`), e.g. to see only the stop next to your home. If this leaves fewer than 5 connections, DB Info looks for more once per update; there can still be fewer than 5 |
 
 #### Entities per entry
 

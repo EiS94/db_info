@@ -20,6 +20,7 @@ from .const import (
     CONF_CONNECTION_TYPE,
     CONF_DESTINATION,
     CONF_MAX_TRANSFERS,
+    CONF_MAX_WALK,
     CONF_START,
     CONF_TRANSPORT_TYPES,
     CONF_UPDATE_INTERVAL,
@@ -66,6 +67,20 @@ MAX_TRANSFERS_UNLIMITED = "unbegrenzt"
 
 # Labels come from translations/<lang>.json ("selector" -> "max_transfers").
 MAX_TRANSFERS_OPTIONS = [MAX_TRANSFERS_UNLIMITED] + [str(i) for i in range(10)]
+
+
+# Maximum walk to the first stop in minutes. 0 means unlimited, so the 0 the
+# frontend may fill in (see above) is harmless here.
+MAX_WALK_SELECTOR = NumberSelector(
+    NumberSelectorConfig(
+        min=0, max=60, mode=NumberSelectorMode.BOX, unit_of_measurement="min"
+    )
+)
+
+
+def _input_to_max_walk(value):
+    """Convert the submitted number (a float) to int, 0 or no value to None."""
+    return int(value) if value else None
 
 
 def _max_transfers_to_option(max_transfers):
@@ -117,6 +132,7 @@ def _build_main_schema(valid_inputs):
                     translation_key="max_transfers",
                 )
             ),
+            vol.Optional(CONF_MAX_WALK, default=0): MAX_WALK_SELECTOR,
         }
     )
 
@@ -138,7 +154,12 @@ def _build_custom_schema(current_types=None):
     )
 
 
-def _build_options_schema(current_connection_type, current_interval, current_max_transfers=None):
+def _build_options_schema(
+    current_connection_type,
+    current_interval,
+    current_max_transfers=None,
+    current_max_walk=None,
+):
     return vol.Schema(
         {
             vol.Required(
@@ -165,6 +186,13 @@ def _build_options_schema(current_connection_type, current_interval, current_max
                     translation_key="max_transfers",
                 )
             ),
+            # The frontend leaves out a cleared field. With the current value as
+            # default it would silently stay, so it is only suggested.
+            vol.Optional(
+                CONF_MAX_WALK,
+                default=0,
+                description={"suggested_value": current_max_walk or 0},
+            ): MAX_WALK_SELECTOR,
         }
     )
 
@@ -184,6 +212,9 @@ class DBInfoConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         Returns True if at least one source returned usable journeys,
         False otherwise (including if the entities have no coordinates
         yet, e.g. a person who hasn't reported a location).
+
+        The maximum walk is left out on purpose: a limit that currently
+        matches no connection must not block the setup.
         """
         start_state = self.hass.states.get(start_entity_id)
         dest_state = self.hass.states.get(destination_entity_id)
@@ -272,6 +303,7 @@ class DBInfoConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     options={
                         CONF_UPDATE_INTERVAL: user_input.get(CONF_UPDATE_INTERVAL, 10),
                         CONF_MAX_TRANSFERS: max_transfers,
+                        CONF_MAX_WALK: _input_to_max_walk(user_input.get(CONF_MAX_WALK)),
                     },
                 )
 
@@ -313,6 +345,7 @@ class DBInfoConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     options={
                         CONF_UPDATE_INTERVAL: self._data.get(CONF_UPDATE_INTERVAL, 10),
                         CONF_MAX_TRANSFERS: max_transfers,
+                        CONF_MAX_WALK: _input_to_max_walk(self._data.get(CONF_MAX_WALK)),
                     },
                 )
 
@@ -350,6 +383,9 @@ class DBInfoOptionsFlowHandler(config_entries.OptionsFlow):
             self._options[CONF_MAX_TRANSFERS] = _option_to_max_transfers(
                 user_input.get(CONF_MAX_TRANSFERS)
             )
+            self._options[CONF_MAX_WALK] = _input_to_max_walk(
+                user_input.get(CONF_MAX_WALK)
+            )
 
             if user_input.get(CONF_CONNECTION_TYPE) == CONNECTION_CUSTOM:
                 return await self.async_step_custom_types()
@@ -359,7 +395,10 @@ class DBInfoOptionsFlowHandler(config_entries.OptionsFlow):
         return self.async_show_form(
             step_id="init",
             data_schema=_build_options_schema(
-                current_connection_type, current_interval, current_max_transfers
+                current_connection_type,
+                current_interval,
+                current_max_transfers,
+                self.config_entry.options.get(CONF_MAX_WALK),
             ),
         )
 
