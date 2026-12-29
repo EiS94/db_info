@@ -8,6 +8,12 @@ pytest-homeassistant-custom-component
 pytest
 pytest-asyncio
 
+# The test package patches habluetooth.util.recover_adapter, which is gone in
+# habluetooth 10, so every test failed during setup. Home Assistant pins an
+# older version, but pip doesn't see that pin. Can be removed once the test
+# package supports habluetooth 10.
+habluetooth<10
+
 # Needed because custom_components/db_info/bahn_api.py imports curl_cffi at
 # module load time (see manifest.json "requirements"). Home Assistant
 # itself installs manifest.json requirements automatically at runtime, but
